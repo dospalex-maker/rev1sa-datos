@@ -200,29 +200,46 @@ async function procesar(f, dir) {
 // ---------- Autobuses junto a cada estación (día laborable de referencia: el próximo miércoles) ----------
 const iMie = FECHAS.findIndex((d, i) => i >= 1 && d.getTime() > hoy.getTime() && d.getUTCDay() === 3);
 const aHora = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const busesEstaciones = {}, fuentesBuses = [];
+const busesEstaciones = {}, busesDestinos = {}, fuentesBuses = [];
+/**
+ * 2.18.85 (Alex 05-12): además de las líneas,
+ *  - `sentidos`: horas de salida de la estación por sentido (cartel), una por viaje (antes se contaban de más: cada parada del
+ *    radio sumaba el mismo viaje);
+ *  - `destinos[est]`: cómo llegar a aeropuerto, hospital… Sale de una parada a ≤ 1 km de la estación (también la intermodal)
+ *    y se baja en la parada del recorrido más cercana al destino, solo si queda a ≤ 1 km. El destino son las paradas con ese
+ *    nombre a < 30 km y > 600 m de la estación (más cerca se va andando). Formato `SalidaDestino` de la app
+ *    (packages/domain/src/busesDestinos.ts del repo de la app): { d, linea, parada, m, bajada, mb, dur, horas }.
+ */
+const RADIO_SALIDA = 1000, MAX_BAJADA = 1000, RADIO_DESTINO = 30_000, A_PIE = 600;
 function estacionesBuses(info) {
-  const cerca = new Map();
+  const cerca = new Map(), salida = new Map();
   for (const [sid, p] of info.paradas) for (const e of ESTACIONES_APP) {
-    if (Math.abs(e[1] - p.la) > 0.005 || Math.abs(e[2] - p.lo) > 0.007) continue;
+    if (Math.abs(e[1] - p.la) > 0.0095 || Math.abs(e[2] - p.lo) > 0.013) continue;
     const m = metros([p.la, p.lo], [e[1], e[2]]);
     if (m <= RADIO_EST) (cerca.get(sid) ?? cerca.set(sid, []).get(sid)).push({ est: e[0], m: Math.round(m), nombre: p.n });
+    if (m <= RADIO_SALIDA) (salida.get(sid) ?? salida.set(sid, []).get(sid)).push({ est: e[0], m: Math.round(m) });
   }
-  if (!cerca.size) return;
+  if (!cerca.size && !salida.size) return;
+  const esBus = (r) => { const lin = info.lineas.get(r) ?? [r, '', 3]; return lin[2] === 3 || lin[2] === 0 || lin[2] >= 700; };
   const acu = new Map();
-  for (const v of info.viajes) {
-    if (info.dias.get(v.s)?.[iMie] !== '1') continue;
+  info.viajes.forEach((v, iv) => {
+    if (info.dias.get(v.s)?.[iMie] !== '1') return;
     for (let i = 0; i < v.p.length; i += 2) for (const e of cerca.get(v.p[i]) ?? []) {
       const k = `${e.est}|${v.r}`;
-      const x = acu.get(k) ?? acu.set(k, { est: e.est, r: v.r, parada: e.nombre, m: e.m, horas: [], carteles: [] }).get(k);
+      const x = acu.get(k) ?? acu.set(k, { est: e.est, r: v.r, parada: e.nombre, m: e.m, carteles: [], porViaje: new Map() }).get(k);
       if (e.m < x.m) { x.m = e.m; x.parada = e.nombre; }
-      x.horas.push(v.p[i + 1]); if (v.h) x.carteles.push(v.h);
+      if (v.h) x.carteles.push(v.h);
+      const ya = x.porViaje.get(iv);
+      if (!ya || e.m < ya.m) x.porViaje.set(iv, { m: e.m, h: v.p[i + 1], cartel: v.h || '' });
     }
-  }
+  });
   for (const x of acu.values()) {
     const lin = info.lineas.get(x.r) ?? [x.r, '', 3];
-    if (lin[2] !== 3 && lin[2] !== 0 && lin[2] < 700) continue; // solo bus y tranvía
-    const horas = [...new Set(x.horas)].sort((a, b) => a - b);
+    if (!esBus(x.r)) continue; // solo bus y tranvía
+    const horas = [...new Set([...x.porViaje.values()].map((v) => v.h))].sort((a, b) => a - b);
+    const porCartel = new Map();
+    for (const v of x.porViaje.values()) { const c = v.cartel || 'Sin cartel'; (porCartel.get(c) ?? porCartel.set(c, new Set()).get(c)).add(v.h); }
+    const sentidos = [...porCartel].map(([hacia, hs]) => ({ hacia, horas: [...hs].sort((a, b) => a - b) })).sort((a, b) => b.horas.length - a.horas.length).slice(0, 4);
     const cuenta = new Map(); for (const c of x.carteles) cuenta.set(c, (cuenta.get(c) ?? 0) + 1);
     const nombre = info.largos.get(x.r) || [...cuenta].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
     const texto = `${nombre} ${[...cuenta.keys()].join(' ')}`;
@@ -230,8 +247,52 @@ function estacionesBuses(info) {
       linea: lin[0], nombre, ...(lin[1] ? { operador: lin[1] } : {}), parada: x.parada, m: x.m, viajes: horas.length,
       cada: horas.length > 1 ? Math.round((horas.at(-1) - horas[0]) / (horas.length - 1)) : null,
       primero: horas.length ? aHora(horas[0]) : null, ultimo: horas.length ? aHora(horas.at(-1)) : null,
-      destinos: Object.keys(DESTINOS).filter((d) => DESTINOS[d].test(texto)),
+      destinos: Object.keys(DESTINOS).filter((d) => DESTINOS[d].test(texto)), sentidos,
     });
+  }
+  // --- Cómo llegar a los destinos clave ---
+  const ests = new Set([...salida.values()].flat().map((e) => e.est));
+  if (!ests.size) { fuentesBuses.push(info.f.p); return; }
+  const coordEst = new Map(ESTACIONES_APP.filter((e) => ests.has(e[0])).map((e) => [e[0], [e[1], e[2]]]));
+  const puntos = new Map(); // est → Map(destino → [[la,lo]])
+  for (const p of info.paradas.values()) {
+    const ds = Object.keys(DESTINOS).filter((d) => DESTINOS[d].test(p.n));
+    if (!ds.length) continue;
+    for (const [est, c] of coordEst) {
+      if (Math.abs(c[0] - p.la) > 0.3 || Math.abs(c[1] - p.lo) > 0.4) continue;
+      const m = metros([p.la, p.lo], c);
+      if (m > RADIO_DESTINO || m <= A_PIE) continue;
+      const pe = puntos.get(est) ?? puntos.set(est, new Map()).get(est);
+      for (const d of ds) (pe.get(d) ?? pe.set(d, []).get(d)).push([p.la, p.lo]);
+    }
+  }
+  const grupos = new Map();
+  for (const v of info.viajes) {
+    if (info.dias.get(v.s)?.[iMie] !== '1' || !esBus(v.r)) continue;
+    // Subida: por estación, la parada del viaje más cercana a ella.
+    const sub = new Map();
+    for (let i = 0; i < v.p.length; i += 2) for (const e of salida.get(v.p[i]) ?? []) { const ya = sub.get(e.est); if (!ya || e.m < ya.m) sub.set(e.est, { i, m: e.m }); }
+    for (const [est, s] of sub) {
+      const pe = puntos.get(est); if (!pe) continue;
+      for (const [d, ps] of pe) {
+        let mejor = null;
+        for (let j = s.i + 2; j < v.p.length; j += 2) {
+          const q = info.paradas.get(v.p[j]); if (!q) continue;
+          let mb = Infinity; for (const pt of ps) { const x = metros([q.la, q.lo], pt); if (x < mb) mb = x; }
+          if (mb <= MAX_BAJADA && (!mejor || mb < mejor.mb)) mejor = { j, mb: Math.round(mb) };
+        }
+        if (!mejor) continue;
+        const linea = (info.lineas.get(v.r) ?? [v.r])[0];
+        const k = `${est}|${d}|${linea}|${v.p[s.i]}|${v.p[mejor.j]}`;
+        const g = grupos.get(k) ?? grupos.set(k, { est, d, linea, parada: info.paradas.get(v.p[s.i])?.n ?? '', m: s.m, bajada: info.paradas.get(v.p[mejor.j])?.n ?? '', mb: mejor.mb, horas: new Set(), durs: [] }).get(k);
+        g.horas.add(v.p[s.i + 1]);
+        const dur = v.p[mejor.j + 1] - v.p[s.i + 1]; if (dur >= 0) g.durs.push(dur);
+      }
+    }
+  }
+  for (const g of grupos.values()) {
+    const durs = g.durs.sort((a, b) => a - b);
+    (busesDestinos[g.est] ??= []).push({ d: g.d, linea: g.linea, parada: g.parada, m: g.m, bajada: g.bajada, mb: g.mb, dur: durs.length ? durs[Math.floor(durs.length / 2)] : null, horas: [...g.horas].sort((a, b) => a - b) });
   }
   fuentesBuses.push(info.f.p);
 }
@@ -309,7 +370,13 @@ for (const n of readdirSync(join(TMP, 'celdas'))) {
 indice.celdas = Object.fromEntries(celdas);
 if (galicia.length) { const g = JSON.stringify(galicia); writeFileSync(join(SITIO, 'g', 'galicia.json'), g); indice.galicia = { bytes: g.length, base: BASE, fuentes: galicia.map((x) => x.nombre) }; console.log(`Galicia (semana tipo): ${galicia.length} fuentes, ${(g.length / 1e6).toFixed(1)} MB`); }
 for (const k of Object.keys(busesEstaciones)) busesEstaciones[k] = busesEstaciones[k].sort((a, b) => b.destinos.length - a.destinos.length || b.viajes - a.viajes).slice(0, 12);
-writeFileSync(join(SITIO, 'estaciones-buses.json'), JSON.stringify({ fecha: iso(hoy), fuentes: fuentesBuses, estaciones: busesEstaciones }));
+// Por destino, como mucho 8 combinaciones (las que dejan más cerca y salen más cerca).
+for (const k of Object.keys(busesDestinos)) {
+  const porD = new Map(); for (const x of busesDestinos[k]) (porD.get(x.d) ?? porD.set(x.d, []).get(x.d)).push(x);
+  busesDestinos[k] = [...porD.values()].flatMap((l) => l.sort((a, b) => a.mb - b.mb || a.m - b.m || b.horas.length - a.horas.length).slice(0, 8));
+}
+writeFileSync(join(SITIO, 'estaciones-buses.json'), JSON.stringify({ fecha: iso(hoy), fuentes: fuentesBuses, estaciones: busesEstaciones, destinos: busesDestinos }));
+console.log(`Autobuses: ${Object.keys(busesEstaciones).length} estaciones con líneas, ${Object.keys(busesDestinos).length} con «Ir a».`);
 writeFileSync(join(SITIO, 'indice.json'), JSON.stringify(indice));
 writeFileSync(join(SITIO, '.nojekyll'), '');
 const total = celdas.reduce((a, x) => a + x[1], 0) + indice.fuentes.reduce((a, x) => a + (x.bytes ?? 0), 0);
