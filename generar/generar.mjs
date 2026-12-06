@@ -24,12 +24,13 @@ const solo = process.argv[2] ? new Set(process.argv[2].split(',').map(Number)) :
 const ESTACIONES = JSON.parse(readFileSync('generar/estaciones.json', 'utf8'));
 // Estaciones de Rev1sa (andenes-osm) para «autobuses junto a la estación» (estaciones-buses.json, formato DatosBuses de la app).
 const ESTACIONES_APP = JSON.parse(readFileSync('generar/estaciones-andenes.json', 'utf8'));
+// 06-12 (Alex: «Ir a…» para toda España): además de los nombres de Galicia, los de cualquier sitio.
 const DESTINOS = {
-  aeropuerto: /aeroporto|aeropuerto|lavacolla|alvedro|peinador|rosal[ií]a de castro/i,
-  hospital: /hospital|chuac|chus\b|chuo|hula|cunqueiro|montecelo|novoa santos|materno|residencia sanitaria|complexo hospitalario/i,
-  universidad: /campus|universidad|universidade|\budc\b|\busc\b|zapateira|elvi[ñn]a/i,
-  centro: /\bcentro\b|praza de galicia|plaza de galicia|porta do sol|alameda|praza de espa[ñn]a/i,
-  autobuses: /estaci[oó]n de autobuses|estaci[oó]n autobuses|esta[cç]i[oó]n de autobuses|intermodal/i,
+  aeropuerto: /aeroporto|aeropuerto|aeroport|airport|aireportua|lavacolla|alvedro|peinador|rosal[ií]a de castro|barajas|\bt-?[1-4]\b|terminal [1-4]/i,
+  hospital: /hospital|hosp\.|cl[ií]nic|chuac|chus\b|chuo|hula|cunqueiro|montecelo|novoa santos|materno|residencia sanitaria|complexo hospitalario|complejo hospitalario|ospitalea|ambulatorio|centro de salud/i,
+  universidad: /campus|universidad|universidade|universitat|unibertsitate|facultad|\budc\b|\busc\b|zapateira|elvi[ñn]a|ciudad universitaria/i,
+  centro: /\bcentro\b|\bcentre\b|praza de galicia|plaza de galicia|porta do sol|puerta del sol|alameda|praza de espa[ñn]a|plaza de espa[ñn]a|plaza mayor|plaza del ayuntamiento|ayuntamiento|casco (antiguo|hist[oó]rico)|erdialdea/i,
+  autobuses: /estaci[oó]n de autobuses|estaci[oó]n autobuses|esta[cç]i[oó]n de autobuses|estaci[oó] d'autobusos|intermodal|intercambiador|terminal de autobuses|estaci[oó]n sur|autobus geltokia/i,
 };
 
 // Base: el lunes de esta semana (como la app).
