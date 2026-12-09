@@ -29,7 +29,8 @@ const DESTINOS = {
   aeropuerto: /aeroporto|aeropuerto|aeroport|airport|aireportua|lavacolla|alvedro|peinador|rosal[ií]a de castro|barajas|\bt-?[1-4]\b|terminal [1-4]/i,
   hospital: /hospital|hosp\.|cl[ií]nic|chuac|chus\b|chuo|hula|cunqueiro|montecelo|novoa santos|materno|residencia sanitaria|complexo hospitalario|complejo hospitalario|ospitalea|ambulatorio|centro de salud/i,
   universidad: /campus|universidad|universidade|universitat|unibertsitate|facultad|\budc\b|\busc\b|zapateira|elvi[ñn]a|ciudad universitaria/i,
-  centro: /\bcentro\b|\bcentre\b|praza de galicia|plaza de galicia|porta do sol|puerta del sol|alameda|praza de espa[ñn]a|plaza de espa[ñn]a|plaza mayor|plaza del ayuntamiento|ayuntamiento|casco (antiguo|hist[oó]rico)|erdialdea/i,
+  // 09-12: «centro médico/de saúde/penal/cultural…» no es el centro de la ciudad.
+  centro: /\bcentro\b(?!\s*(de\s+)?(m[eé]dico|sa[uú]de|salud|penal|penitenciario|cultural|comercial|deportivo|social|escolar|educativo|c[ií]vico|de d[ií]a|log[ií]stico|de mayores|de menores|veciñal|vecinal|xuvenil|juvenil|integrado|de transportes))|\bcentre\b(?!\s*(m[eè]dic|de salut|cultural|comercial|c[ií]vic|esportiu|penitenciari))|praza de galicia|plaza de galicia|porta do sol|puerta del sol|alameda|praza de espa[ñn]a|plaza de espa[ñn]a|plaza mayor|plaza del ayuntamiento|ayuntamiento|casco (antiguo|hist[oó]rico)|erdialdea/i,
   autobuses: /estaci[oó]n de autobuses|estaci[oó]n autobuses|esta[cç]i[oó]n de autobuses|estaci[oó] d'autobusos|intermodal|intercambiador|terminal de autobuses|estaci[oó]n sur|autobus geltokia/i,
 };
 
@@ -212,6 +213,8 @@ const busesEstaciones = {}, busesDestinos = {}, fuentesBuses = [];
  *    (packages/domain/src/busesDestinos.ts del repo de la app): { d, linea, parada, m, bajada, mb, dur, horas }.
  */
 const RADIO_SALIDA = 1000, MAX_BAJADA = 1000, RADIO_DESTINO = 30_000, A_PIE = 600;
+// 09-12: el centro es el de la ciudad de la estación, no el «centro» de un pueblo a 20 km (Ledoño, Tomiño…).
+const RADIO_CENTRO = 3000;
 function estacionesBuses(info) {
   const cerca = new Map(), salida = new Map();
   for (const [sid, p] of info.paradas) for (const e of ESTACIONES_APP) {
@@ -264,7 +267,7 @@ function estacionesBuses(info) {
       const m = metros([p.la, p.lo], c);
       if (m > RADIO_DESTINO || m <= A_PIE) continue;
       const pe = puntos.get(est) ?? puntos.set(est, new Map()).get(est);
-      for (const d of ds) (pe.get(d) ?? pe.set(d, []).get(d)).push([p.la, p.lo]);
+      for (const d of ds) if (d !== 'centro' || m <= RADIO_CENTRO) (pe.get(d) ?? pe.set(d, []).get(d)).push([p.la, p.lo]);
     }
   }
   const grupos = new Map();
